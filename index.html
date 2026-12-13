@@ -14,7 +14,10 @@ button,input,textarea{font:inherit;width:100%;border-radius:12px;border:2px soli
 button{cursor:pointer;font-weight:600;min-height:52px}
 button.main{background:#4b3b8f;border-color:#4b3b8f;color:#fff}
 button:disabled{opacity:.5}
-#code{font-size:2rem;text-align:center;letter-spacing:.35em;text-transform:uppercase}
+.person{display:flex;align-items:center;gap:14px;text-align:left;padding:10px}
+.face{width:72px;height:72px;border-radius:50%;object-fit:cover;flex:none;background:#e4dff4;color:#4b3b8f;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.4rem}
+.chosen{display:flex;align-items:center;gap:14px;margin-bottom:14px;font-weight:700;font-size:1.1rem}
+.chosen button{width:auto;margin:0 0 0 auto;font-weight:400}
 .stars{display:flex;gap:6px}
 .stars button{font-size:2rem;padding:6px;color:#bbb}
 .stars button.on{color:#e8a200;border-color:#e8a200}
@@ -34,30 +37,19 @@ audio{width:100%;margin-bottom:10px}
 <div id="msg" role="alert" hidden></div>
 
 <section id="s1">
-  <h2>Enter your review code</h2>
-  <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Review code">
-  <button class="main" id="go">Continue</button>
-  <p class="note">Ask management for your 4-character code. It works today only.</p>
-</section>
-
-<section id="s2" hidden>
-  <h2 id="pickTitle"></h2>
-  <div id="choices"></div>
-</section>
-
-<section id="s3" hidden>
-  <h2>Thank you for choosing us. Your vehicle:</h2>
-  <button id="vehicle" disabled></button>
-  <button class="main" id="start">Write my review</button>
+  <h2>Who washed your car?</h2>
+  <input id="search" type="search" placeholder="Search by name" aria-label="Search by name" hidden>
+  <p class="note" id="loading">Loading...</p>
+  <button id="retry" hidden>Try again</button>
+  <div id="people"></div>
 </section>
 
 <section id="s4" hidden>
+  <div class="chosen"><span id="chosenFace"></span><span id="chosenName"></span><button type="button" id="change">Change</button></div>
   <h2>How was your wash?</h2>
   <div class="stars" id="stars"></div>
   <div class="tags" id="tags"></div>
   <textarea id="comment" rows="3" placeholder="Comment (optional)" aria-label="Comment"></textarea>
-  <input id="phone" type="tel" placeholder="Phone (optional)" aria-label="Phone" hidden>
-
   <div id="voice">
     <p class="note">You may add a voice message (up to 2 minutes). Your voice is recorded only when you press Record, and management can listen to it for feedback.</p>
     <p class="rec" id="timer" hidden></p>
@@ -74,6 +66,7 @@ audio{width:100%;margin-bottom:10px}
 <section id="s5" hidden>
   <h2>Thank you!</h2>
   <p>Your review has been received.</p>
+  <button id="again">Review someone else</button>
 </section>
 </main>
 
@@ -81,11 +74,11 @@ audio{width:100%;margin-bottom:10px}
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-  var cfg = { tags: [], maxComment: 2000, maxAudioBytes: 3145728, maxAudioSeconds: 120, collectPhone: false };
-  var code = '', token = '', stars = 0, picked = {}, clip = null, recorder = null, tick = null, lostReply = false;
+  var cfg = { tags: [], maxComment: 2000, maxAudioBytes: 3145728, maxAudioSeconds: 120 };
+  var worker = '', stars = 0, picked = {}, clip = null, recorder = null, tick = null, lostReply = false;
 
   function show(step) {
-    ['s1', 's2', 's3', 's4', 's5'].forEach(function (s) { $(s).hidden = s !== step; });
+    ['s1', 's4', 's5'].forEach(function (s) { $(s).hidden = s !== step; });
     window.scrollTo(0, 0);
   }
   function say(text) {
@@ -104,12 +97,56 @@ audio{width:100%;margin-bottom:10px}
   }
   var offline = 'No connection. Check your mobile data and try again.';
 
+  // One anonymous ID per phone, so a person can review each worker once a day
+  var device = '';
+  try { device = localStorage.getItem('wb_device') || ''; } catch (e) {}
+  if (!device) {
+    device = (Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)).slice(0, 24);
+    try { localStorage.setItem('wb_device', device); } catch (e) {}
+  }
+
+  // "Godwin Fiadu" -> photos/godwin-fiadu.jpg
+  function slug(name) {
+    return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  }
+  function face(name) {
+    var types = ['jpg', 'jpeg', 'png', 'JPG', 'JPEG', 'PNG'], n = 0;
+    var img = document.createElement('img');
+    img.className = 'face';
+    img.alt = '';
+    img.loading = 'lazy';
+    img.onerror = function () {
+      if (++n < types.length) { img.src = 'photos/' + slug(name) + '.' + types[n]; return; }
+      var initials = document.createElement('span');     // no photo yet
+      initials.className = 'face';
+      initials.textContent = name.split(/\s+/).slice(0, 2).map(function (w) { return w.charAt(0); }).join('').toUpperCase();
+      img.replaceWith(initials);
+    };
+    img.src = 'photos/' + slug(name) + '.' + types[0];
+    return img;
+  }
+
   function loadConfig() {
-    return api().then(function (r) {
+    say('');
+    $('retry').hidden = true;
+    $('loading').hidden = false;
+    api().then(function (r) {
       if (!r.ok) { say(r.message); return; }
       cfg = r;
       $('comment').maxLength = r.maxComment;
-      $('phone').hidden = !r.collectPhone;
+      $('people').textContent = '';
+      r.workers.forEach(function (name) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'person';
+        var label = document.createElement('span');
+        label.textContent = name;
+        b.appendChild(face(name));
+        b.appendChild(label);
+        b.onclick = function () { choose(name); };
+        $('people').appendChild(b);
+      });
+      $('search').hidden = r.workers.length < 9;
       $('tags').textContent = '';
       r.tags.forEach(function (tag) {
         var b = document.createElement('button');
@@ -118,49 +155,40 @@ audio{width:100%;margin-bottom:10px}
         b.onclick = function () { picked[tag] = !picked[tag]; b.className = picked[tag] ? 'on' : ''; };
         $('tags').appendChild(b);
       });
-    }).catch(function () {});
+    }).catch(function () { say(offline); $('retry').hidden = false; })
+      .finally(function () { $('loading').hidden = true; });
   }
-
-  /* 1. code */
-  $('go').onclick = function () {
-    code = $('code').value.trim().toUpperCase();
-    if (code.length !== 4) { say('Please enter all 4 characters.'); return; }
-    say('');
-    $('go').disabled = true;
-    api({ action: 'verify', code: code }).then(function (r) {
-      if (!r.ok) { say(r.message); return; }
-      $('pickTitle').textContent = r.kind === 'plate' ? 'Which is your number plate?' : 'Which is your vehicle?';
-      $('choices').textContent = '';
-      r.choices.forEach(function (choice) {
-        var b = document.createElement('button');
-        b.textContent = choice;
-        b.onclick = function () { choose(choice); };
-        $('choices').appendChild(b);
-      });
-      show('s2');
-    }).catch(function () { say(offline); })
-      .finally(function () { $('go').disabled = false; });
+  $('retry').onclick = loadConfig;
+  $('search').oninput = function () {
+    var q = $('search').value.trim().toLowerCase();
+    $('people').querySelectorAll('button').forEach(function (b) {
+      b.hidden = b.textContent.toLowerCase().indexOf(q) === -1;
+    });
   };
-  $('code').onkeydown = function (e) { if (e.key === 'Enter') $('go').click(); };
 
-  /* 2. vehicle */
-  function choose(choice) {
-    var buttons = $('choices').querySelectorAll('button');
-    buttons.forEach(function (b) { b.disabled = true; });
-    say('');
-    api({ action: 'select', code: code, selected: choice }).then(function (r) {
-      if (r.ok) {
-        token = r.token;
-        $('vehicle').textContent = r.vehicle;
-        show('s3');
-        return;
-      }
-      say(r.message);
-      if (r.reason !== 'incorrect') show('s1');
-    }).catch(function () { say(offline); })
-      .finally(function () { buttons.forEach(function (b) { b.disabled = false; }); });
+  // A new worker means a clean form
+  function clearForm() {
+    stars = 0; picked = {}; lostReply = false;
+    $('comment').value = '';
+    $('stars').querySelectorAll('button').forEach(function (b) { b.className = ''; });
+    $('tags').querySelectorAll('button').forEach(function (b) { b.className = ''; });
+    $('discard').click();
   }
-  $('start').onclick = function () { say(''); show('s4'); };
+  function choose(name) {
+    if (name !== worker) clearForm();
+    worker = name;
+    say('');
+    $('chosenName').textContent = name;
+    $('chosenFace').textContent = '';
+    $('chosenFace').appendChild(face(name));
+    show('s4');
+  }
+  $('change').onclick = function () {
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    say('');
+    show('s1');
+  };
+  $('again').onclick = function () { clearForm(); worker = ''; say(''); show('s1'); };
 
   /* 3. stars */
   [1, 2, 3, 4, 5].forEach(function (n) {
@@ -255,17 +283,12 @@ audio{width:100%;margin-bottom:10px}
     var audio = withVoice && clip ? readClip() : Promise.resolve(null);
     audio.then(function (a) {
       return api({
-        action: 'submit', token: token, stars: stars,
+        action: 'submit', worker: worker, device: device, stars: stars,
         tags: Object.keys(picked).filter(function (t) { return picked[t]; }),
-        comment: $('comment').value, phone: $('phone').value, audio: a
+        comment: $('comment').value, audio: a
       });
     }).then(function (r) {
       if (r.ok || (r.reason === 'already' && lostReply)) { show('s5'); return; }
-      if (r.reason === 'invalid_session') {
-        say(lostReply ? 'Your review may already have arrived. Enter your code again to check.' : r.message);
-        show('s1');
-        return;
-      }
       say(r.message);
       if (clip) $('sendNoVoice').hidden = false;
     }).catch(function () {
@@ -281,8 +304,8 @@ audio{width:100%;margin-bottom:10px}
   $('sendNoVoice').onclick = function () { send(false); };
 
   if (!/^https?:/.test(window.REVIEW_API_URL || '')) {
+    $('loading').hidden = true;
     say('This page is not connected yet.');
-    $('go').disabled = true;
   } else {
     loadConfig();
   }
