@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Staff photo helper</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:640px;margin:0 auto;padding:16px}
+.row{display:flex;align-items:center;gap:14px;padding:10px 0;border-bottom:1px solid #ddd;flex-wrap:wrap}
+canvas,.empty{width:72px;height:72px;border-radius:50%;background:#e4dff4}
+b{min-width:200px}
+small{color:#555;width:100%}
+</style>
+</head>
+<body>
+<h1>Staff photo helper</h1>
+<p>Choose a photo beside each name. It is cut square, made small, and downloaded with the right file name. Put all the downloads in a folder called <code>photos</code>, then upload that folder to GitHub. Nothing is uploaded from this page.</p>
+<div id="list">Loading names...</div>
+<script src="config.js"></script>
+<script>
+function slug(name) {
+  return name.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+function addRow(name) {
+  var row = document.createElement('div');
+  row.className = 'row';
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 400;
+  var label = document.createElement('b');
+  label.textContent = name;
+  var input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  var note = document.createElement('small');
+  note.textContent = 'File name: ' + slug(name) + '.jpg';
+  input.onchange = function () {
+    var file = input.files[0];
+    if (!file) return;
+    var img = new Image();
+    img.onload = function () {
+      var side = Math.min(img.width, img.height);
+      // tall photos are cut nearer the top, where the face usually is
+      canvas.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) * 0.25, side, side, 0, 0, 400, 400);
+      canvas.toBlob(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = slug(name) + '.jpg';
+        a.click();
+        note.textContent = 'Downloaded ' + slug(name) + '.jpg';
+      }, 'image/jpeg', 0.82);
+    };
+    img.onerror = function () { note.textContent = 'This browser cannot open that photo. Save it as JPG and try again.'; };
+    img.src = URL.createObjectURL(file);
+  };
+  [canvas, label, input, note].forEach(function (x) { row.appendChild(x); });
+  document.getElementById('list').appendChild(row);
+}
+fetch(window.REVIEW_API_URL).then(function (r) { return r.json(); }).then(function (r) {
+  document.getElementById('list').textContent = '';
+  r.workers.forEach(addRow);
+}).catch(function () {
+  document.getElementById('list').textContent = 'Could not get the names. Check that the new web app version is published.';
+});
+</script>
+</body>
+</html>
